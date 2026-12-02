@@ -1,0 +1,5 @@
+strategy,url,views,claimed_annual_return_pct,notes
+Expiry-day short straddle,https://www.youtube.com/watch?v=LR5d4HrNYwA,462756,144,"P R Sundar: showcases 12% profit in 2 weeks on 1 Cr capital (144% annualized at 12%/mo) via short straddles + adjustments; dismisses systematic backtesting"
+Weekly short strangle,https://www.youtube.com/watch?v=NqlaqMvPjO8,102800,36,"Theta Gainers: promotes 2-4% monthly target (36% annualized midpoint) on 3x buffered capital and 7-8% on margin; simulator walkthrough omits statutory costs & slippage"
+Supertrend,https://www.youtube.com/watch?v=dAH1mcmRUwM,424053,100,"Trading With Vivek: frames modified Supertrend strategy around doubling capital (100% annual target) with zero booked losses on hand-picked stocks; omits whipsaws & F&O costs"
+EMA 20/50,https://www.youtube.com/watch?v=0pbzM_4QkOs,47909,44.8,"Unfiltered Finance With Sahil: claims 44.80% annual return on intraday EMA breakout backtest; excludes realistic Indian statutory costs and slippage"
