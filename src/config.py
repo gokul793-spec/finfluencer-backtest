@@ -53,7 +53,7 @@ COST_SCHEDULE = [
          fut_stt_sell=0.0001, opt_stt_sell=0.0005,      # STT on sell side (options: on premium)
          fut_exch=0.00002, opt_exch=0.0005,             # NSE transaction charges
          sebi=0.000001, stamp_fut=0.00002, stamp_opt=0.00003, gst=0.18),
-    dict(eff="2023-10-01", fut_stt_sell=0.000125, opt_stt_sell=0.000625),   # STT hike
-    dict(eff="2024-10-01", fut_stt_sell=0.0002, opt_stt_sell=0.001,         # STT hike (Budget 2024)
-         opt_exch=0.0003503),                                              # lower NSE option charge
+    dict(eff="2023-04-01", fut_stt_sell=0.000125, opt_stt_sell=0.000625),   # Finance Act 2023 STT hike
+    dict(eff="2024-10-01", fut_stt_sell=0.0002, opt_stt_sell=0.001,         # Budget 2024 STT hike
+         fut_exch=0.0000173, opt_exch=0.0003503),                           # NSE flat transaction charges
 ]
