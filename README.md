@@ -53,7 +53,7 @@ python run_all.py --synthetic      # smoke test on FAKE data (numbers are meanin
 - **Reform date** (`SEBI_REFORM_DATE`) and the **bhavcopy format cut-over** (`UDIFF_START` in `src/download.py`).
 - **Slippage assumptions** (`FUT_SLIP_POINTS`, `OPT_SLIP_PCT`): choices, not facts. That is why sensitivity is tested.
 
-## Method and known limitations (put these in the report)
+## Method and known limitations 
 
 - **Fixed capital** (Rs 10 lakh) and 1 lot per trade; returns are P&L / capital, not compounded.
   Futures positions are leveraged relative to buy-and-hold (which is fully invested, unleveraged,
