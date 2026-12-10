@@ -31,7 +31,7 @@ def rates_on(d) -> dict:
     return _rates_for(pd.Timestamp(d).strftime("%Y-%m-%d"))
 
 
-def leg_cost(date, instrument: str, side: str, price: float, qty: int,
+def leg_cost(date, instrument: str, side: str, price: float, qty: float,
              slip_mult: float = 1.0) -> dict:
     """Cost of ONE order. instrument: 'FUT' or 'OPT'. side: 'B' or 'S'. qty in units (lots x lot size)."""
     r = rates_on(date)

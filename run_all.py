@@ -1,17 +1,19 @@
 """Run everything and write all result tables + charts into results/.
 
     python run_all.py --synthetic            # smoke test on fake data (numbers are meaningless)
-    python run_all.py --data data/processed  # real run after you've built the clean tables
+    python run_all.py --data data/processed  # real run after placing TRI + T-bill CSVs
 
 Outputs (results/):
-  trades_<strategy>.csv        trade log: date, entry, exit, gross, costs, net  (deliverable 8)
-  1_performance.csv            CAGR, vol, Sharpe, max DD, win rate, trades, gross vs net  (1)
-  2_cost_drag.csv              share of gross profit eaten by costs                      (2)
-  3_claimed_vs_actual.csv      needs results/sources.csv filled in by you                (3)
-  4_before_after_sebi.csv      same metrics split at the Nov-2024 reform date           (4)
-  5_slippage_sensitivity.csv   0.5x / 1x / 2x slippage                                 (5)
-  6_benchmarks.csv             strategies vs buy&hold vs random entry                   (6)
-  charts/                      equity + drawdown per strategy, comparison, slippage     (7)
+  trades_<strategy>.csv                     trade logs for 1-lot and constant-notional runs
+  1_performance.csv                         1-lot run + Buy & Hold Nifty 50 TRI (compounded, T-bill adjusted)
+  1b_performance_const_notional.csv         constant-notional / constant-margin run + benchmarks
+  2_cost_drag.csv                           share of gross profit eaten by costs (1-lot run)
+  3_claimed_vs_actual.csv                   claimed vs replicated net CAGR (uses results/sources.csv)
+  4_before_after_sebi.csv                   rebased pre-/post-20 Nov 2024 split (1-lot run)
+  4b_before_after_sebi_const_notional.csv   rebased pre-/post-20 Nov 2024 split (constant-notional run)
+  5_slippage_sensitivity.csv                0.5x / 1x / 2x slippage (1-lot run)
+  6_benchmarks.csv                          strategies vs TRI, leverage-matched futures & 1,000 random sims
+  charts/                                   equity + drawdown per strategy, comparison, slippage
 """
 import argparse
 from pathlib import Path
@@ -26,11 +28,27 @@ from src import plots
 from src import strategies as S
 
 
-def run_strategies(idx, fut, opt, slip_mult=1.0):
-    return [S.short_straddle_expiry_day(idx, opt, slip_mult=slip_mult),
-            S.weekly_short_strangle(idx, opt, slip_mult=slip_mult),
-            S.supertrend_futures(idx, fut, slip_mult=slip_mult),
-            S.ema_crossover_futures(idx, fut, slip_mult=slip_mult)]
+def run_strategies(idx, fut, opt, slip_mult=1.0, sizing="one_lot", tbill_daily=None):
+    return [
+        S.short_straddle_expiry_day(idx, opt, slip_mult=slip_mult, sizing=sizing, tbill_daily=tbill_daily),
+        S.weekly_short_strangle(idx, opt, slip_mult=slip_mult, sizing=sizing, tbill_daily=tbill_daily),
+        S.supertrend_futures(idx, fut, slip_mult=slip_mult, sizing=sizing, tbill_daily=tbill_daily),
+        S.ema_crossover_futures(idx, fut, slip_mult=slip_mult, sizing=sizing, tbill_daily=tbill_daily),
+    ]
+
+
+def _eval_random_sims(strat_res, sims, tbill_daily, label):
+    """Summarize 1,000 random simulations and compute empirical beat % and one-sided p-values."""
+    actual = M.perf(strat_res, tbill_daily=tbill_daily)
+    rtab = M.perf_table(sims, tbill_daily=tbill_daily)
+    summary = dict(
+        strategy=label,
+        **{k: float(rtab[k].mean()) for k in rtab.columns if k != "strategy"},
+    )
+    pct_beaten = float((rtab["cagr_net"] < actual["cagr_net"]).mean() * 100.0)
+    pval_cagr = float((rtab["cagr_net"] >= actual["cagr_net"]).mean())
+    pval_sharpe = float((rtab["sharpe_net"] >= actual["sharpe_net"]).mean())
+    return summary, pct_beaten, pval_cagr, pval_sharpe
 
 
 def main():
@@ -38,7 +56,7 @@ def main():
     ap.add_argument("--data", default="data/processed")
     ap.add_argument("--synthetic", action="store_true")
     ap.add_argument("--out", default="results")
-    ap.add_argument("--random-sims", type=int, default=100)
+    ap.add_argument("--random-sims", type=int, default=C.N_RANDOM_SIMS)
     a = ap.parse_args()
 
     if a.synthetic:
@@ -55,24 +73,33 @@ def main():
     opt = opt[(opt["date"] >= C.START) & (opt["date"] <= C.END)]
     print(f"index days={len(idx)}  futures rows={len(fut)}  option rows={len(opt)}")
 
-    # ---------------- base run (1x slippage) + benchmarks
-    strats = run_strategies(idx, fut, opt)
-    bh = S.buy_and_hold(idx)
-    for r in strats:
+    tbill_daily = M.load_tbill_daily(idx.index)
+    tri_path = None if a.synthetic else C.NIFTY_TRI_PATH
+    bh = S.buy_and_hold_tri(idx, tri_path=tri_path)
+
+    # ---------------- base runs (1x slippage): 1-lot and constant-notional/margin
+    strats_1lot = run_strategies(idx, fut, opt, slip_mult=1.0, sizing="one_lot", tbill_daily=tbill_daily)
+    strats_const = run_strategies(idx, fut, opt, slip_mult=1.0, sizing="constant", tbill_daily=tbill_daily)
+
+    for r in strats_1lot + strats_const:
         r.trades.to_csv(out / f"trades_{plots._slug(r.name)}.csv", index=False)
 
-    # ---------------- 1 + 2: performance and cost drag
-    perf = M.perf_table(strats + [bh])
-    perf.to_csv(out / "1_performance.csv", index=False)
-    perf[["strategy", "total_gross_pnl", "total_costs", "total_net_pnl", "cost_drag_pct"]] \
+    # ---------------- 1 + 2: performance and cost drag (1-lot + constant-notional)
+    perf_1lot = M.perf_table(strats_1lot + [bh], tbill_daily=tbill_daily)
+    perf_1lot.to_csv(out / "1_performance.csv", index=False)
+    perf_1lot[["strategy", "total_gross_pnl", "total_costs", "total_net_pnl", "cost_drag_pct"]] \
         .to_csv(out / "2_cost_drag.csv", index=False)
 
-    # ---------------- 3: claimed vs actual (user supplies claims)
+    lev_const = [S.leverage_matched_futures(idx, fut, r, tbill_daily=tbill_daily) for r in strats_const]
+    perf_const = M.perf_table(strats_const + [bh] + lev_const, tbill_daily=tbill_daily)
+    perf_const.to_csv(out / "1b_performance_const_notional.csv", index=False)
+
+    # ---------------- 3: claimed vs actual (uses results/sources.csv)
     src_path = out / "sources.csv"
     if src_path.exists():
-        claims = pd.read_csv(src_path)       # strategy,url,views,claimed_annual_return_pct,notes
-        merged = claims.merge(perf[["strategy", "cagr_gross", "cagr_net"]], on="strategy", how="left")
-        merged["actual_net_cagr_pct"] = merged["cagr_net"] * 100
+        claims = pd.read_csv(src_path)
+        merged = claims.merge(perf_1lot[["strategy", "cagr_gross", "cagr_net"]], on="strategy", how="left")
+        merged["actual_net_cagr_pct"] = merged["cagr_net"] * 100.0
         merged["gap_pct_points"] = merged["claimed_annual_return_pct"] - merged["actual_net_cagr_pct"]
         merged.to_csv(out / "3_claimed_vs_actual.csv", index=False)
     else:
@@ -80,45 +107,85 @@ def main():
             .to_csv(out / "sources_TEMPLATE.csv", index=False)
         print("[info] fill results/sources_TEMPLATE.csv, save as results/sources.csv, rerun for table 3")
 
-    # ---------------- 4: before vs after Nov 2024
-    before = M.perf_table(strats + [bh], end=C.SEBI_REFORM_DATE - pd.Timedelta(days=1))
-    after = M.perf_table(strats + [bh], start=C.SEBI_REFORM_DATE)
-    before.insert(1, "period", "before")
-    after.insert(1, "period", "after")
-    pd.concat([before, after]).to_csv(out / "4_before_after_sebi.csv", index=False)
+    # ---------------- 4: rebased before vs after 20 Nov 2024 (1-lot and constant-notional)
+    pre_end = C.SEBI_REFORM_DATE - pd.Timedelta(days=1)
+    before_1lot = M.perf_table(strats_1lot + [bh], tbill_daily=tbill_daily, end=pre_end)
+    after_1lot = M.perf_table(strats_1lot + [bh], tbill_daily=tbill_daily, start=C.SEBI_REFORM_DATE)
+    before_1lot.insert(1, "period", "before")
+    after_1lot.insert(1, "period", "after")
+    pd.concat([before_1lot, after_1lot], ignore_index=True).to_csv(out / "4_before_after_sebi.csv", index=False)
 
-    # ---------------- 5: slippage sensitivity
+    before_const = M.perf_table(strats_const + [bh], tbill_daily=tbill_daily, end=pre_end)
+    after_const = M.perf_table(strats_const + [bh], tbill_daily=tbill_daily, start=C.SEBI_REFORM_DATE)
+    before_const.insert(1, "period", "before")
+    after_const.insert(1, "period", "after")
+    pd.concat([before_const, after_const], ignore_index=True) \
+        .to_csv(out / "4b_before_after_sebi_const_notional.csv", index=False)
+
+    # ---------------- 5: slippage sensitivity (0.5x / 1x / 2x)
     sens = []
     for m in C.SLIPPAGE_MULTS:
-        t = M.perf_table(run_strategies(idx, fut, opt, slip_mult=m))
+        t = M.perf_table(run_strategies(idx, fut, opt, slip_mult=m, sizing="one_lot", tbill_daily=tbill_daily),
+                         tbill_daily=tbill_daily)
         t.insert(1, "slippage_mult", m)
         sens.append(t)
-    sens = pd.concat(sens)
+    sens = pd.concat(sens, ignore_index=True)
     sens.to_csv(out / "5_slippage_sensitivity.csv", index=False)
 
-    # ---------------- 6: benchmarks (random entry matched to the EMA strategy's trade count)
-    ref = next(r for r in strats if r.name == "EMA 20/50")
-    rnd = S.random_entry(idx, fut, ref.trades, n_sims=a.random_sims)
-    rtab = M.perf_table(rnd)
-    rsum = dict(strategy=f"Random entry (mean of {len(rnd)} sims)",
-                **{k: rtab[k].mean() for k in rtab.columns if k != "strategy"})
-    pctile = {r.name: float((rtab["cagr_net"] < M.perf(r)["cagr_net"]).mean() * 100) for r in strats}
-    bench = pd.concat([perf, pd.DataFrame([rsum])], ignore_index=True)
-    bench["beats_buy_hold_net_cagr"] = bench["cagr_net"] > M.perf(bh)["cagr_net"]
-    bench["pct_of_random_sims_beaten"] = bench["strategy"].map(pctile)
+    # ---------------- 6: benchmarks (TRI, leverage-matched futures, and 1,000 random sims per strategy)
+    print(f"Running {a.random_sims} random simulations per strategy ...")
+    lev_1lot = [S.leverage_matched_futures(idx, fut, r, tbill_daily=tbill_daily) for r in strats_1lot]
+    sim_generators = {
+        "Expiry-day short straddle": lambda r: S.random_option_entry(
+            idx, opt, kind="straddle", n_trades=len(r.trades), n_sims=a.random_sims,
+            seed=10, sizing="one_lot", tbill_daily=tbill_daily),
+        "Weekly short strangle": lambda r: S.random_option_entry(
+            idx, opt, kind="strangle", n_trades=len(r.trades), n_sims=a.random_sims,
+            seed=20, sizing="one_lot", tbill_daily=tbill_daily),
+        "Supertrend": lambda r: S.random_entry(
+            idx, fut, r.trades, n_sims=a.random_sims, seed=30, sizing="one_lot", tbill_daily=tbill_daily),
+        "EMA 20/50": lambda r: S.random_entry(
+            idx, fut, r.trades, n_sims=a.random_sims, seed=40, sizing="one_lot", tbill_daily=tbill_daily),
+    }
+
+    rnd_rows = []
+    pctile_map, pval_cagr_map, pval_sharpe_map = {}, {}, {}
+    for r in strats_1lot:
+        sims = sim_generators[r.name](r)
+        rsum, pct_b, pv_c, pv_s = _eval_random_sims(
+            r, sims, tbill_daily, f"Random benchmark: {r.name} (mean of {len(sims)} sims)"
+        )
+        rnd_rows.append(rsum)
+        pctile_map[r.name] = pct_b
+        pval_cagr_map[r.name] = pv_c
+        pval_sharpe_map[r.name] = pv_s
+
+    bh_cagr = M.perf(bh, tbill_daily=tbill_daily)["cagr_net"]
+    bench = pd.concat(
+        [perf_1lot, M.perf_table(lev_1lot, tbill_daily=tbill_daily), pd.DataFrame(rnd_rows)],
+        ignore_index=True,
+    )
+    bench["beats_buy_hold_tri_cagr"] = bench["cagr_net"] > bh_cagr
+    bench["pct_of_random_sims_beaten"] = bench["strategy"].map(pctile_map)
+    bench["pval_vs_random_cagr"] = bench["strategy"].map(pval_cagr_map)
+    bench["pval_vs_random_sharpe"] = bench["strategy"].map(pval_sharpe_map)
     bench.to_csv(out / "6_benchmarks.csv", index=False)
 
     # ---------------- 7: charts
-    for r in strats + [bh]:
+    for r in strats_1lot + [bh]:
         plots.plot_strategy(r, out / "charts")
-    plots.plot_comparison(strats + [bh], out / "charts")
+    plots.plot_comparison(strats_1lot + [bh], out / "charts")
     plots.plot_slippage(sens, out / "charts")
 
-    with pd.option_context("display.width", 200, "display.max_columns", 20,
+    cols = ["strategy", "trades", "win_rate", "cagr_gross", "cagr_net", "sharpe_net", "max_dd_net", "cost_drag_pct"]
+    with pd.option_context("display.width", 220, "display.max_columns", 20,
                            "display.float_format", "{:,.3f}".format):
-        print("\n=== Performance (1x slippage) ===")
-        print(perf[["strategy", "trades", "win_rate", "cagr_gross", "cagr_net", "sharpe_net",
-                    "max_dd_net", "cost_drag_pct"]].to_string(index=False))
+        print("\n=== 1-Lot Performance (Compounded + Daily T-Bill Idle Cash, 1x Slippage) ===")
+        print(perf_1lot[cols].to_string(index=False))
+        print("\n=== Constant-Notional / Constant-Margin Performance (1x Slippage) ===")
+        print(perf_const[cols].to_string(index=False))
+        print("\n=== Post-Nov 20, 2024 Rebased Performance (1-Lot) ===")
+        print(after_1lot[["strategy", "trades", "cagr_net", "sharpe_net", "max_dd_net"]].to_string(index=False))
     print(f"\nAll outputs written to {out}/")
 
 

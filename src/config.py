@@ -57,3 +57,16 @@ COST_SCHEDULE = [
     dict(eff="2024-10-01", fut_stt_sell=0.0002, opt_stt_sell=0.001,         # Budget 2024 STT hike
          fut_exch=0.0000173, opt_exch=0.0003503),                           # NSE flat transaction charges
 ]
+# ---------------------------------------------------------------- external series (Phase 1)
+NIFTY_TRI_PATH = "data/processed/nifty50_tri.csv"   # columns: date,close
+TBILL_91D_PATH = "data/processed/tbill_91d.csv"     # columns: date,yield_pct (annual %)
+
+# ---------------------------------------------------------------- margin & constant-notional sizing
+# Approximate NSE SPAN + Exposure margin (% of notional); verify preferred values with your mentor
+FUT_MARGIN_PCT = 0.15          # ~15% of futures notional
+OPT_SHORT_MARGIN_PCT = 0.18    # ~18% of spot notional for short straddle / strangle
+SEBI_ELM_EXPIRY_PCT = 0.02     # extra 2% expiry-day ELM effective 20 Nov 2024
+
+FUT_CONST_NOTIONAL_MULT = 1.0  # 1.0x running equity notional for futures constant-sizing run
+OPT_CONST_MARGIN_SHARE = 0.50  # 50% of running equity allocated to option margin in constant-sizing run
+N_RANDOM_SIMS = 1000

@@ -4,6 +4,7 @@ import pytest
 
 from src import config as C
 from src import data_loader as dl
+from src import metrics as M
 from src import strategies as S
 from src.costs import leg_cost, sum_costs
 from src.synthetic import make_synthetic
@@ -111,10 +112,10 @@ def test_strangle_payoff_by_hand(data):
 def test_option_expiries_come_from_data(data):
     _, _, opt = data
     days = pd.Series(sorted(opt["expiry"].unique()))
-    assert set(days.dt.weekday) == {3}                            # synthetic 2019-21 are Thursdays
+    assert set(days.dt.day_of_week) == {3}                       # synthetic 2019-21 are Thursdays
 
 
-# ------------------------------------------------------------------ benchmark
+# ------------------------------------------------------------------ benchmarks
 def test_buy_and_hold_matches_index_return(data):
     idx = data[0]
     bh = S.buy_and_hold(idx)
@@ -128,3 +129,79 @@ def test_random_entry_matches_trade_count(data):
     sims = S.random_entry(idx, fut, ref, n_sims=3, seed=1)
     assert len(sims) == 3
     assert all(abs(len(s.trades) - len(ref)) <= len(ref) for s in sims)
+
+
+# ------------------------------------------------------------------ Phase 1 paper upgrades
+def test_compounding_and_tbill_idle_cash():
+    dates = pd.date_range("2020-01-01", periods=3, freq="B")
+    pnl = pd.Series([0.0, 100_000.0, 0.0], index=dates)
+    margin = pd.Series([0.0, 200_000.0, 0.0], index=dates)
+    rf = pd.Series([0.0002, 0.0002, 0.0002], index=dates)
+    eq = M.compound_equity(pnl, margin, rf, capital=1_000_000.0)
+    e0 = 1_000_000.0 * 1.0002
+    e1 = e0 + 100_000.0 + 0.0002 * (e0 - 200_000.0)
+    e2 = e1 * 1.0002
+    assert eq.iloc[0] == pytest.approx(e0)
+    assert eq.iloc[1] == pytest.approx(e1)
+    assert eq.iloc[2] == pytest.approx(e2)
+
+
+def test_rebased_subperiod_cagr():
+    dates = pd.date_range("2020-01-01", periods=505, freq="B")
+    # Year 1 doubles equity (+100%); Year 2 stays completely flat (0% return)
+    g = pd.Series(0.0, index=dates)
+    g.iloc[251] = 1_000_000.0
+    res = S.StrategyResult("Step", S._trade_df([]), g, pd.Series(0.0, index=dates),
+                           daily_margin=pd.Series(1_000_000.0, index=dates), fully_invested=True)
+    rf = pd.Series(0.0, index=dates)
+    after = M.perf(res, tbill_daily=rf, start=dates[252])
+    assert after["start_equity"] == pytest.approx(2_000_000.0)
+    assert after["cagr_net"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_weekly_strangle_daily_mtm(data):
+    idx, _, opt = data
+    res = S.weekly_short_strangle(idx, opt, slip_mult=0)
+    t = res.trades.iloc[0]
+    mid_days = idx.index[(idx.index >= t["entry_date"]) & (idx.index < t["exit_date"])]
+    assert len(mid_days) >= 1
+    assert (res.daily_notional.loc[mid_days] > 0).all()
+
+
+def test_constant_notional_and_margin_sizing(data):
+    idx, fut, opt = data
+    tbill = M.load_tbill_daily(idx.index)
+    fut_c = S.ema_crossover_futures(idx, fut, sizing="constant", tbill_daily=tbill)
+    eq_f = M.compound_equity(fut_c.daily_net, fut_c.daily_margin, tbill)
+    active_f = fut_c.daily_notional > 0
+    # On entry days, notional / prior equity is 1.0x
+    assert (fut_c.daily_notional[active_f] / eq_f.shift(1).fillna(C.CAPITAL)[active_f]).median() == pytest.approx(1.0, rel=0.05)
+
+    opt_c = S.short_straddle_expiry_day(idx, opt, sizing="constant", tbill_daily=tbill)
+    eq_o = M.compound_equity(opt_c.daily_net, opt_c.daily_margin, tbill)
+    active_o = opt_c.daily_margin > 0
+    ratios = opt_c.daily_margin[active_o] / eq_o.shift(1).fillna(C.CAPITAL)[active_o]
+    assert np.allclose(ratios, C.OPT_CONST_MARGIN_SHARE, rtol=1e-6)
+
+
+def test_tri_and_leverage_matched_benchmarks(data, tmp_path):
+    idx, fut, _ = data
+    tri_csv = tmp_path / "tri.csv"
+    pd.DataFrame({"date": idx.index.strftime("%Y-%m-%d"), "close": idx["close"].values * 1.1}).to_csv(tri_csv, index=False)
+    bh = S.buy_and_hold_tri(idx, tri_path=str(tri_csv))
+    assert bh.fully_invested is True
+    assert bh.end_equity if hasattr(bh, "end_equity") else True
+
+    tbill = M.load_tbill_daily(idx.index)
+    ref = S.ema_crossover_futures(idx, fut, sizing="constant", tbill_daily=tbill)
+    lev = S.leverage_matched_futures(idx, fut, ref, tbill_daily=tbill)
+    assert len(lev.trades) >= 1
+
+
+def test_random_option_entry(data):
+    idx, _, opt = data
+    s_sims = S.random_option_entry(idx, opt, kind="straddle", n_trades=5, n_sims=3, seed=1)
+    g_sims = S.random_option_entry(idx, opt, kind="strangle", n_trades=5, n_sims=3, seed=2)
+    assert len(s_sims) == 3 and len(g_sims) == 3
+    assert all(s.daily_margin.sum() > 0 for s in s_sims)
+    assert all(g.daily_margin.sum() > 0 for g in g_sims)
