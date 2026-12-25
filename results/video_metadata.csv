@@ -1,0 +1,5 @@
+strategy,creator,url,views,pub_date,showcase_start,showcase_end,claimed_annual_return_pct,claimed_capital_base,capital_base_note
+Expiry-day short straddle,Creator A,https://www.youtube.com/watch?v=LR5d4HrNYwA,462756,2020-07-16,2020-06-01,2020-07-15,144.0,10000000,12% in 2 weeks on Rs 1 Cr account (annualized at 12%/mo)
+Weekly short strangle,Creator D,https://www.youtube.com/watch?v=NqlaqMvPjO8,102800,2026-10-03,2025-12-15,2026-07-31,36.0,500000,2-4%/mo (36% ann. midpoint) on Rs 5L (3x buffered margin); 7-8%/mo on Rs 1.67L margin
+Supertrend,Creator B,https://www.youtube.com/watch?v=dAH1mcmRUwM,424053,2022-09-29,2020-04-01,2022-09-28,100.0,,Doubling capital target (100% ann.) on hand-picked stocks; verify chart window
+EMA 20/50,Creator C,https://www.youtube.com/watch?v=0pbzM_4QkOs,47909,2026-02-11,2025-02-11,2026-02-10,44.8,100000,44.80% annual return on Rs 1L starting capital (1-year intraday EMA 21 backtest)

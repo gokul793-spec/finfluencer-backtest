@@ -15,17 +15,19 @@ Outputs (results/):
   6_benchmarks.csv                          strategies vs TRI, leverage-matched futures & 1,000 random sims
   charts/                                   equity + drawdown per strategy, comparison, slippage
 """
+
 import argparse
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-
+from src import inference as INF
 from src import config as C
 from src import data_loader as dl
 from src import metrics as M
 from src import plots
 from src import strategies as S
+from src import robustness as ROB
 
 
 def run_strategies(idx, fut, opt, slip_mult=1.0, sizing="one_lot", tbill_daily=None):
@@ -170,6 +172,20 @@ def main():
     bench["pval_vs_random_cagr"] = bench["strategy"].map(pval_cagr_map)
     bench["pval_vs_random_sharpe"] = bench["strategy"].map(pval_sharpe_map)
     bench.to_csv(out / "6_benchmarks.csv", index=False)
+    # ---------------- 7: bootstrap Sharpe CIs + Ledoit-Wolf test vs Nifty TRI
+    print("Running stationary block bootstrap Sharpe CIs and Ledoit-Wolf tests ...")
+    inf_1lot = INF.inference_table(strats_1lot + [bh], bh, tbill_daily, sizing_label="one_lot")
+    inf_const = INF.inference_table(strats_const + [bh], bh, tbill_daily, sizing_label="constant")
+    inf_all = pd.concat([inf_1lot, inf_const], ignore_index=True)
+    inf_all.to_csv(out / "7_inference.csv", index=False)
+    print("Running Section 6 robustness checks ...")
+    rob_df, universe_1lot = ROB.robustness_table(idx, fut, opt, strats_1lot, bh, tbill_daily)
+    rob_df.to_csv(out / "8_robustness.csv", index=False)
+    print("Running White Reality Check, Hansen SPA, and Deflated Sharpe Ratio ...")
+    spa_df = INF.data_snooping_table(universe_1lot, bh, tbill_daily)
+    spa_df.to_csv(out / "9_data_snooping_spa.csv", index=False)
+    dsr_df = INF.deflated_sharpe_table(universe_1lot, tbill_daily)
+    dsr_df.to_csv(out / "10_deflated_sharpe.csv", index=False)
 
     # ---------------- 7: charts
     for r in strats_1lot + [bh]:
@@ -180,12 +196,20 @@ def main():
     cols = ["strategy", "trades", "win_rate", "cagr_gross", "cagr_net", "sharpe_net", "max_dd_net", "cost_drag_pct"]
     with pd.option_context("display.width", 220, "display.max_columns", 20,
                            "display.float_format", "{:,.3f}".format):
+        print("\n=== Sharpe 95% Bootstrap CIs & Ledoit-Wolf Test vs Nifty 50 TRI ===")
+        print(inf_all[["strategy", "sizing", "sharpe_net", "ci_95_low", "ci_95_high", "diff_vs_bench", "lw_pval"]].to_string(index=False))
         print("\n=== 1-Lot Performance (Compounded + Daily T-Bill Idle Cash, 1x Slippage) ===")
         print(perf_1lot[cols].to_string(index=False))
         print("\n=== Constant-Notional / Constant-Margin Performance (1x Slippage) ===")
         print(perf_const[cols].to_string(index=False))
         print("\n=== Post-Nov 20, 2024 Rebased Performance (1-Lot) ===")
         print(after_1lot[["strategy", "trades", "cagr_net", "sharpe_net", "max_dd_net"]].to_string(index=False))
+        print("\n=== Section 6 Robustness Summary ===")
+        print(rob_df[["check", "variant", "strategy", "trades", "cagr_net", "sharpe_net", "max_dd_net", "cost_drag_pct"]].to_string(index=False))
+        print("\n=== White Reality Check & Hansen SPA ===")
+        print(spa_df[["pool", "benchmark", "best_model_tstat", "spa_tstat", "white_rc_pval", "hansen_spa_c_pval"]].to_string(index=False))
+        print("\n=== Deflated Sharpe Ratio (M=16 Trials) ===")
+        print(dsr_df[["strategy", "sharpe_ann", "skewness", "kurtosis", "expected_max_sr_ann", "dsr_prob"]].to_string(index=False))
     print(f"\nAll outputs written to {out}/")
 
 

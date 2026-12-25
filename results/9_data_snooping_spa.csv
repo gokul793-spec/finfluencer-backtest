@@ -1,0 +1,5 @@
+pool,benchmark,num_models,best_model_mean,best_mean_diff_ann_pct,best_model_tstat,spa_tstat,white_rc_pval,hansen_spa_l_pval,hansen_spa_c_pval,hansen_spa_u_pval
+Full universe (16 rules),Buy & hold Nifty TRI,16,EMA 20/50 [L/S],-3.1728155605804655,EMA 20/50 [L/S],0.0,0.8932213557288542,1.0,1.0,1.0
+Full universe (16 rules),91-day T-bill,16,EMA 20/50 [L/S],5.081520502911018,Expiry-day short straddle,3.2181295867051554,0.4929014197160568,0.008398320335932814,0.009398120375924815,0.009398120375924815
+Trend-following rules (12 rules),Buy & hold Nifty TRI,12,EMA 20/50 [L/S],-3.1728155605804655,EMA 20/50 [L/S],0.0,0.8890221955608878,1.0,1.0,1.0
+Trend-following rules (12 rules),91-day T-bill,12,EMA 20/50 [L/S],5.081520502911018,EMA 20/50 [Long-only],1.664589237174072,0.46590681863627276,0.21715656868626274,0.2519496100779844,0.2519496100779844

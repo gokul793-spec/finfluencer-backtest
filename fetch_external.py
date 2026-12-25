@@ -1,6 +1,7 @@
 """Automate downloading Nifty 50 TRI and India 91-day / 3-month risk-free yields
 into data/processed/nifty50_tri.csv and data/processed/tbill_91d.csv.
 """
+from datetime import date
 import json
 from pathlib import Path
 
@@ -26,14 +27,19 @@ def _clean_tri_df(df: pd.DataFrame) -> pd.DataFrame:
     return out.dropna()
 
 
-def fetch_nifty50_tri(start_year: int = 2019, end_year: int = 2025) -> pd.DataFrame:
+def _year_end_str(yr: int) -> str:
+    d_end = min(date(yr, 12, 31), date.today())
+    return d_end.strftime("%d-%b-%Y")
+
+
+def fetch_nifty50_tri(start_year: int = 2019, end_year: int = 2026) -> pd.DataFrame:
     frames = []
 
     # Method 1: nsepython (uses Chrome TLS impersonation internally)
     try:
         from nsepython import index_total_returns
         for yr in range(start_year, end_year + 1):
-            raw = index_total_returns("NIFTY 50", f"01-Jan-{yr}", f"31-Dec-{yr}")
+            raw = index_total_returns("NIFTY 50", f"01-Jan-{yr}", _year_end_str(yr))
             df = raw if isinstance(raw, pd.DataFrame) else pd.DataFrame(raw)
             if df is None or df.empty:
                 raise RuntimeError(f"Empty nsepython response for {yr}")
@@ -61,8 +67,9 @@ def fetch_nifty50_tri(start_year: int = 2019, end_year: int = 2025) -> pd.DataFr
     url = "https://www.niftyindices.com/Backpage.aspx/getTotalReturnIndexString"
 
     for yr in range(start_year, end_year + 1):
+        end_str = _year_end_str(yr)
         payload = {
-            "cinfo": f"{{'name':'NIFTY 50','startDate':'01-Jan-{yr}','endDate':'31-Dec-{yr}','indexName':'NIFTY 50'}}"
+            "cinfo": f"{{'name':'NIFTY 50','startDate':'01-Jan-{yr}','endDate':'{end_str}','indexName':'NIFTY 50'}}"
         }
         resp = sess.post(url, json=payload, headers=headers, timeout=30)
         resp.raise_for_status()
@@ -83,7 +90,7 @@ def fetch_nifty50_tri(start_year: int = 2019, end_year: int = 2025) -> pd.DataFr
               .reset_index(drop=True))
 
 
-def fetch_india_tbill_91d(start: str = "2018-12-01", end: str = "2025-12-31") -> pd.DataFrame:
+def fetch_india_tbill_91d(start: str = "2018-12-01", end: str = "2026-12-31") -> pd.DataFrame:
     url = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=INDIR3TIB01STM"
     raw = pd.read_csv(url)
     date_col, val_col = raw.columns[0], raw.columns[1]
@@ -97,13 +104,13 @@ def fetch_india_tbill_91d(start: str = "2018-12-01", end: str = "2025-12-31") ->
 
 
 if __name__ == "__main__":
-    print("Downloading Nifty 50 Total Return Index (2019-2025) ...")
+    print("Downloading Nifty 50 Total Return Index (2019-2026) ...")
     tri = fetch_nifty50_tri()
     tri_path = OUT_DIR / "nifty50_tri.csv"
     tri.to_csv(tri_path, index=False)
     print(f"Saved {tri_path} -> {len(tri)} rows ({tri['date'].min()} to {tri['date'].max()})")
 
-    print("Downloading India 3-Month / 91-Day Risk-Free Yield (2019-2025) ...")
+    print("Downloading India 3-Month / 91-Day Risk-Free Yield (2019-2026) ...")
     tbill = fetch_india_tbill_91d()
     tbill_path = OUT_DIR / "tbill_91d.csv"
     tbill.to_csv(tbill_path, index=False)

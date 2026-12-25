@@ -1,15 +1,3 @@
-"""Transaction-cost model for Nifty futures and options (one 'leg' = one order).
-
-Gross P&L in this project is pure price P&L. Everything here is subtracted to get net P&L.
-Slippage is kept separate from statutory fees so you can report both (and scale it 0.5x/1x/2x).
-
-Notes
-- STT: charged on the SELL side only (options: on premium).
-- Stamp duty: charged on the BUY side only.
-- GST applies to brokerage + exchange charges + SEBI fee (not to STT or stamp duty).
-- Short options that expire are cash-settled: the seller pays no exit charges here.
-  (Exercise STT is paid by the option BUYER, so it never hits our short legs.)
-"""
 from functools import lru_cache
 
 import pandas as pd
@@ -32,13 +20,16 @@ def rates_on(d) -> dict:
 
 
 def leg_cost(date, instrument: str, side: str, price: float, qty: float,
-             slip_mult: float = 1.0) -> dict:
-    """Cost of ONE order. instrument: 'FUT' or 'OPT'. side: 'B' or 'S'. qty in units (lots x lot size)."""
+             slip_mult: float = 1.0, brokerage_flat: float = None,
+             brokerage_pct: float = None) -> dict:
     r = rates_on(date)
     inst = "fut" if instrument == "FUT" else "opt"
     turnover = price * qty
 
-    brokerage = C.BROKERAGE_FLAT
+    b_flat = C.BROKERAGE_FLAT if brokerage_flat is None else brokerage_flat
+    b_pct = getattr(C, "BROKERAGE_PCT", 0.0) if brokerage_pct is None else brokerage_pct
+    brokerage = b_flat + b_pct * turnover
+
     stt = r[f"{inst}_stt_sell"] * turnover if side == "S" else 0.0
     exchange = r[f"{inst}_exch"] * turnover
     sebi = r["sebi"] * turnover
@@ -56,7 +47,6 @@ def leg_cost(date, instrument: str, side: str, price: float, qty: float,
 
 
 def sum_costs(legs: list) -> dict:
-    """Add up leg dicts -> fees (statutory + brokerage), slippage, total."""
     fees = sum(v for leg in legs for k, v in leg.items() if k != "slippage")
     slip = sum(leg["slippage"] for leg in legs)
     return dict(fees=fees, slippage=slip, total=fees + slip)

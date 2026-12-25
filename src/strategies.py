@@ -1,11 +1,3 @@
-"""Strategies + benchmarks. Every function returns a StrategyResult.
-
-NO-LOOK-AHEAD RULES:
-  * Trend signals use data up to the close of day t and are executed at the OPEN of day t+1.
-  * Strike selection uses the index OPEN of the entry day (known when the order is placed).
-  * Option strategies use that day's option OPEN as entry price and CLOSE/expiry value as exit.
-  * Weekly short strangle is marked to market daily using closing option prices from entry to expiry.
-"""
 from dataclasses import dataclass
 
 import numpy as np
@@ -49,14 +41,12 @@ def _tbill_arr(dates: pd.DatetimeIndex, tbill_daily: pd.Series = None) -> np.nda
     return s.to_numpy(dtype=float)
 
 
-# =================================================================== indicators (causal)
 def supertrend_signal(df: pd.DataFrame, period=10, mult=3.0, long_short=True) -> pd.Series:
-    """Position decided at each day's CLOSE: +1 long, -1 short (or 0 if long-only & down)."""
     h, l, c = df["high"].to_numpy(), df["low"].to_numpy(), df["close"].to_numpy()
     n = len(df)
     prev_c = np.r_[c[0], c[:-1]]
     tr = np.maximum(h - l, np.maximum(np.abs(h - prev_c), np.abs(l - prev_c)))
-    atr = pd.Series(tr).ewm(alpha=1 / period, adjust=False).mean().to_numpy()   # Wilder smoothing
+    atr = pd.Series(tr).ewm(alpha=1 / period, adjust=False).mean().to_numpy()
     hl2 = (h + l) / 2
     ub, lb = hl2 + mult * atr, hl2 - mult * atr
     fub, flb = ub.copy(), lb.copy()
@@ -73,7 +63,7 @@ def supertrend_signal(df: pd.DataFrame, period=10, mult=3.0, long_short=True) ->
     pos = trend.copy()
     if not long_short:
         pos[pos < 0] = 0
-    pos[:period] = 0                                     # warm-up: no trades
+    pos[:period] = 0
     return pd.Series(pos, index=df.index)
 
 
@@ -82,21 +72,14 @@ def ema_signal(df: pd.DataFrame, fast=20, slow=50, long_short=True) -> pd.Series
     f, s = c.ewm(span=fast, adjust=False).mean(), c.ewm(span=slow, adjust=False).mean()
     pos = np.where(f > s, 1, -1 if long_short else 0)
     pos = pd.Series(pos, index=df.index)
-    pos.iloc[:slow] = 0                                  # warm-up
+    pos.iloc[:slow] = 0
     return pos
 
 
-# =================================================================== futures engine
 def run_futures_position(name, signal: pd.Series, idx: pd.DataFrame, fut: pd.DataFrame,
                          slip_mult=1.0, sizing: str = "one_lot",
                          notional_mult: float = C.FUT_CONST_NOTIONAL_MULT,
                          tbill_daily: pd.Series = None) -> StrategyResult:
-    """Trade Nifty futures to follow `signal` (decided at close of day t, executed at open of t+1).
-
-    sizing:
-      * "one_lot": 1 Nifty lot per trade (retail follower sizing).
-      * "constant": continuous quantity = (notional_mult * running_equity) / entry_price.
-    """
     dates = list(idx.index)
     target = signal.shift(1).fillna(0).astype(int)
     rf = _tbill_arr(idx.index, tbill_daily)
@@ -135,7 +118,6 @@ def run_futures_position(name, signal: pd.Series, idx: pd.DataFrame, fut: pd.Dat
         want = int(target[d])
         exps = exps_by_date.get(d, [])
 
-        # ---- 1) trade at today's open
         if want != pos:
             if pos != 0:
                 p = px(d, cur["exp"], "open")
@@ -156,7 +138,6 @@ def run_futures_position(name, signal: pd.Series, idx: pd.DataFrame, fut: pd.Dat
                     pos = want
                     charge(d, "B" if want > 0 else "S", p)
 
-        # ---- 2) mark to today's close
         if pos != 0:
             c = px(d, cur["exp"], "close")
             if not np.isnan(c):
@@ -168,7 +149,6 @@ def run_futures_position(name, signal: pd.Series, idx: pd.DataFrame, fut: pd.Dat
             notional[d] = abs(cur["qty"]) * cur["mark"]
             margin[d] = notional[d] * C.FUT_MARGIN_PCT
 
-            # ---- 3) roll at expiry (close old contract, open next, same close)
             if d == cur["exp"]:
                 charge(d, "S" if pos > 0 else "B", cur["mark"])
                 nxt = [e for e in exps if e > d]
@@ -189,7 +169,7 @@ def run_futures_position(name, signal: pd.Series, idx: pd.DataFrame, fut: pd.Dat
         idle = max(eq - margin[d], 0.0)
         eq = eq + gross[d] - cost[d] + rf[i] * idle
 
-    if pos != 0:                                         # still open at the end: close at last mark
+    if pos != 0:
         d = dates[-1]
         charge(d, "S" if pos > 0 else "B", cur["mark"])
         close_trade(d, cur["mark"])
@@ -211,7 +191,6 @@ def ema_crossover_futures(idx, fut, slip_mult=1.0, sizing="one_lot", tbill_daily
                                 sizing=sizing, tbill_daily=tbill_daily)
 
 
-# =================================================================== option strategies
 def _index_options(opt: pd.DataFrame) -> pd.DataFrame:
     return opt.set_index(["date", "expiry", "strike", "opt_type"]).sort_index()
 
@@ -237,7 +216,6 @@ def _opt_margin_pct(d: pd.Timestamp, exp: pd.Timestamp) -> float:
 
 def short_straddle_expiry_day(idx, opt, slip_mult=1.0, sizing: str = "one_lot",
                               tbill_daily: pd.Series = None) -> StrategyResult:
-    """Expiry day: sell ATM call + put at the OPEN, buy both back at the CLOSE."""
     name = "Expiry-day short straddle" if sizing == "one_lot" else "Expiry-day short straddle (const-margin)"
     opt_i = _index_options(opt)
     rf = _tbill_arr(idx.index, tbill_daily)
@@ -284,16 +262,12 @@ def short_straddle_expiry_day(idx, opt, slip_mult=1.0, sizing: str = "one_lot",
 
 def weekly_short_strangle(idx, opt, otm_pct=None, slip_mult=1.0, sizing: str = "one_lot",
                           tbill_daily: pd.Series = None) -> StrategyResult:
-    """First trading day of the expiry week: sell OTM call + put at the OPEN, hold to expiry.
-    Marked to market daily using closing option prices; settles at intrinsic at expiry close.
-    """
     otm_pct = C.STRANGLE_OTM_PCT if otm_pct is None else otm_pct
     name = "Weekly short strangle" if sizing == "one_lot" else "Weekly short strangle (const-margin)"
     opt_i = _index_options(opt)
     rf = _tbill_arr(idx.index, tbill_daily)
     expiries = [pd.Timestamp(e) for e in sorted(opt["expiry"].unique())]
 
-    # Map entry_date d0 -> expiry exp for eligible weekly cycles
     entry_to_exp = {}
     for prev, exp in zip(expiries[:-1], expiries[1:]):
         if (exp - prev).days > C.STRANGLE_MAX_GAP_DAYS or exp not in idx.index:
@@ -308,11 +282,10 @@ def weekly_short_strangle(idx, opt, otm_pct=None, slip_mult=1.0, sizing: str = "
     margin = pd.Series(0.0, index=idx.index)
     notional = pd.Series(0.0, index=idx.index)
     rows = []
-    active = []   # list of active strangle dicts
+    active = []
     eq = float(C.CAPITAL)
 
     for i, d in enumerate(idx.index):
-        # 1) Open new weekly strangle if d is the first day of an expiry week
         if d in entry_to_exp:
             exp = entry_to_exp[d]
             strikes = _strikes(opt_i, d, exp)
@@ -337,7 +310,6 @@ def weekly_short_strangle(idx, opt, otm_pct=None, slip_mult=1.0, sizing: str = "
                                            entry=entry, prev_mark=entry,
                                            fees=s["fees"], slip=s["slippage"], total_cost=s["total"]))
 
-        # 2) Mark all active strangles to today's close (or settle at expiry)
         still_active = []
         s_d = float(idx.at[d, "close"])
         for pos in active:
@@ -374,9 +346,7 @@ def weekly_short_strangle(idx, opt, otm_pct=None, slip_mult=1.0, sizing: str = "
     return StrategyResult(name, _trade_df(rows), gross, cost, margin, notional)
 
 
-# =================================================================== benchmarks
 def buy_and_hold(idx, capital=C.CAPITAL) -> StrategyResult:
-    """Price-index Buy & Hold (kept for backward compatibility in unit tests)."""
     units = capital / idx["open"].iloc[0]
     g = (idx["close"].diff() * units)
     g.iloc[0] = (idx["close"].iloc[0] - idx["open"].iloc[0]) * units
@@ -389,9 +359,6 @@ def buy_and_hold(idx, capital=C.CAPITAL) -> StrategyResult:
 
 def buy_and_hold_tri(idx: pd.DataFrame, tri_path: str = C.NIFTY_TRI_PATH,
                      capital: float = C.CAPITAL) -> StrategyResult:
-    """Passive Nifty 50 Total Return Index (dividends reinvested), bought at first close and held.
-    If tri_path is None (e.g., --synthetic mode), falls back to idx['close'].
-    """
     if tri_path is None:
         tri = idx["close"].astype(float)
         note = "synthetic close fallback"
@@ -413,7 +380,6 @@ def buy_and_hold_tri(idx: pd.DataFrame, tri_path: str = C.NIFTY_TRI_PATH,
 def leverage_matched_futures(idx: pd.DataFrame, fut: pd.DataFrame,
                              ref_result: StrategyResult, tbill_daily: pd.Series = None,
                              slip_mult: float = 1.0) -> StrategyResult:
-    """Always-long Nifty futures scaled to match ref_result's average notional / equity ratio."""
     rf_s = load_tbill_daily(idx.index) if tbill_daily is None else tbill_daily
     ref_eq = compound_equity(ref_result.daily_net, ref_result.daily_margin,
                              rf_s, C.CAPITAL, ref_result.fully_invested)
@@ -426,9 +392,6 @@ def leverage_matched_futures(idx: pd.DataFrame, fut: pd.DataFrame,
 
 def random_entry(idx, fut, ref_trades: pd.DataFrame, n_sims=C.N_RANDOM_SIMS, seed=0,
                  slip_mult=1.0, sizing="one_lot", tbill_daily=None):
-    """Random-direction futures trades with the SAME number of trades and holding periods
-    (in trading days) as `ref_trades`, placed at random times.
-    """
     rng = np.random.default_rng(seed)
     pos_of = {d: i for i, d in enumerate(idx.index)}
     durs = np.array([max(1, pos_of[x] - pos_of[e]) for e, x in
@@ -458,10 +421,6 @@ def random_option_entry(idx: pd.DataFrame, opt: pd.DataFrame, kind: str,
                         n_trades: int, n_sims: int = C.N_RANDOM_SIMS, seed: int = 0,
                         slip_mult: float = 1.0, sizing: str = "one_lot",
                         tbill_daily: pd.Series = None) -> list:
-    """Fast 1,000-simulation random-timing benchmark for short option structures.
-    Pre-computes candidate straddles (1-day) or ~2% OTM strangles (nearest weekly expiry)
-    across eligible trading days, then samples `n_trades` random entries per simulation.
-    """
     rng = np.random.default_rng(seed)
     opt_i = _index_options(opt)
     expiries = np.array(sorted(pd.Timestamp(e) for e in opt["expiry"].unique()))
@@ -487,13 +446,19 @@ def random_option_entry(idx: pd.DataFrame, opt: pd.DataFrame, kind: str,
             if ce is None or pe is None or ce["open"] <= 0 or pe["open"] <= 0:
                 continue
             unit_g = float((ce["open"] + pe["open"]) - (ce["close"] + pe["close"]))
-            unit_c = sum_costs([leg_cost(d, "OPT", "S", ce["open"], 1.0, slip_mult),
-                                leg_cost(d, "OPT", "S", pe["open"], 1.0, slip_mult),
-                                leg_cost(d, "OPT", "B", ce["close"], 1.0, slip_mult),
-                                leg_cost(d, "OPT", "B", pe["close"], 1.0, slip_mult)])["total"]
+            c1 = sum_costs([leg_cost(d, "OPT", "S", ce["open"], 1.0, slip_mult),
+                            leg_cost(d, "OPT", "S", pe["open"], 1.0, slip_mult),
+                            leg_cost(d, "OPT", "B", ce["close"], 1.0, slip_mult),
+                            leg_cost(d, "OPT", "B", pe["close"], 1.0, slip_mult)])["total"]
+            c2 = sum_costs([leg_cost(d, "OPT", "S", ce["open"], 2.0, slip_mult),
+                            leg_cost(d, "OPT", "S", pe["open"], 2.0, slip_mult),
+                            leg_cost(d, "OPT", "B", ce["close"], 2.0, slip_mult),
+                            leg_cost(d, "OPT", "B", pe["close"], 2.0, slip_mult)])["total"]
+            c_var = c2 - c1
+            c_fix = c1 - c_var
             m_pct = _opt_margin_pct(d, exp)
             candidates.append(dict(i0=i, i1=i, d0=d, spot=spot, m_pct=m_pct,
-                                   g_path=np.array([unit_g]), c0=unit_c,
+                                   g_path=np.array([unit_g]), c_fix=c_fix, c_var=c_var,
                                    s_path=np.array([float(idx.at[d, "close"])]),
                                    m_path=np.array([m_pct])))
         elif kind == "strangle":
@@ -531,10 +496,15 @@ def random_option_entry(idx: pd.DataFrame, opt: pd.DataFrame, kind: str,
                     curr_m = float(cd["close"] + pd_["close"]) if (cd is not None and pd_ is not None and cd["close"] > 0 and pd_["close"] > 0) else prev_m
                 g_path[k_idx] = prev_m - curr_m
                 prev_m = curr_m
-            unit_c = sum_costs([leg_cost(d, "OPT", "S", ce["open"], 1.0, slip_mult),
-                                leg_cost(d, "OPT", "S", pe["open"], 1.0, slip_mult)])["total"]
+            c1 = sum_costs([leg_cost(d, "OPT", "S", ce["open"], 1.0, slip_mult),
+                            leg_cost(d, "OPT", "S", pe["open"], 1.0, slip_mult)])["total"]
+            c2 = sum_costs([leg_cost(d, "OPT", "S", ce["open"], 2.0, slip_mult),
+                            leg_cost(d, "OPT", "S", pe["open"], 2.0, slip_mult)])["total"]
+            c_var = c2 - c1
+            c_fix = c1 - c_var
             candidates.append(dict(i0=i, i1=i1, d0=d, spot=spot, m_pct=_opt_margin_pct(d, exp),
-                                   g_path=g_path, c0=unit_c, s_path=s_path, m_path=m_path))
+                                   g_path=g_path, c_fix=c_fix, c_var=c_var,
+                                   s_path=s_path, m_path=m_path))
 
     if len(candidates) == 0:
         raise ValueError(f"No valid candidate days found for random option kind={kind}")
@@ -553,7 +523,7 @@ def random_option_entry(idx: pd.DataFrame, opt: pd.DataFrame, kind: str,
             qty = float(C.lot_size_on(c["d0"])) if sizing == "one_lot" else (C.OPT_CONST_MARGIN_SHARE * C.CAPITAL) / (c["spot"] * c["m_pct"])
             sl = slice(c["i0"], c["i1"] + 1)
             g_arr[sl] += c["g_path"] * qty
-            c_arr[c["i0"]] += c["c0"] * qty
+            c_arr[c["i0"]] += c["c_fix"] + c["c_var"] * qty
             n_arr[sl] += c["s_path"] * qty
             m_arr[sl] += c["s_path"] * c["m_path"] * qty
         out.append(StrategyResult(f"Random {kind}", empty_trades,
