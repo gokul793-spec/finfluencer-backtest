@@ -28,6 +28,7 @@ from src import metrics as M
 from src import plots
 from src import strategies as S
 from src import robustness as ROB
+from src import h4_test as H4
 
 
 def run_strategies(idx, fut, opt, slip_mult=1.0, sizing="one_lot", tbill_daily=None):
@@ -186,6 +187,17 @@ def main():
     spa_df.to_csv(out / "9_data_snooping_spa.csv", index=False)
     dsr_df = INF.deflated_sharpe_table(universe_1lot, tbill_daily)
     dsr_df.to_csv(out / "10_deflated_sharpe.csv", index=False)
+    meta_path = out / "video_metadata.csv"
+    if not meta_path.exists():
+        meta_path = Path("results/video_metadata.csv")
+    h4_df, gap_df = None, None
+    if meta_path.exists():
+        print("Running H4 showcase vs. post-publication test & Table 2 gap decomposition ...")
+        h4_df, gap_df = H4.run_h4_and_gap_decomposition(strats_1lot, tbill_daily, str(meta_path))
+        h4_df.to_csv(out / "11_h4_out_of_sample.csv", index=False)
+        gap_df.to_csv(out / "12_gap_decomposition.csv", index=False)
+    else:
+        print("[info] place results/video_metadata.csv to run H4 & gap decomposition")
 
     # ---------------- 7: charts
     for r in strats_1lot + [bh]:
@@ -210,6 +222,11 @@ def main():
         print(spa_df[["pool", "benchmark", "best_model_tstat", "spa_tstat", "white_rc_pval", "hansen_spa_c_pval"]].to_string(index=False))
         print("\n=== Deflated Sharpe Ratio (M=16 Trials) ===")
         print(dsr_df[["strategy", "sharpe_ann", "skewness", "kurtosis", "expected_max_sr_ann", "dsr_prob"]].to_string(index=False))
+        if h4_df is not None:
+            print("\n=== H4: Showcase Window vs. Post-Publication (OOS) ===")
+            print(h4_df[["strategy", "pub_date", "status", "showcase_days", "showcase_cagr_net_pct", "post_days", "post_cagr_net_pct", "diff_show_minus_post_bps", "h4_pval_one_sided"]].to_string(index=False))
+            print("\n=== Table 2 Gap Decomposition (Percentage Points) ===")
+            print(gap_df[["strategy", "claimed_annual_return_pct", "replicated_net_cagr_pct", "total_gap_pp", "part1_return_base_pp", "part2_omitted_costs_pp", "part3_window_selection_pp", "residual_extrapolation_or_discretion_pp"]].to_string(index=False))
     print(f"\nAll outputs written to {out}/")
 
 
