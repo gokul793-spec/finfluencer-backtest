@@ -1,11 +1,12 @@
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from . import config as C
 from .costs import leg_cost, sum_costs
-from .metrics import compound_equity, load_tbill_daily
+from .metrics import compound_equity, daily_returns_from_equity, load_tbill_daily
 
 TRADE_COLS = ["strategy", "entry_date", "exit_date", "direction", "entry_price", "exit_price",
               "qty", "gross_pnl", "fees", "slippage", "costs", "net_pnl", "note"]
@@ -39,6 +40,13 @@ def _trade_df(rows):
 def _tbill_arr(dates: pd.DatetimeIndex, tbill_daily: pd.Series = None) -> np.ndarray:
     s = load_tbill_daily(dates) if tbill_daily is None else tbill_daily.reindex(dates).ffill().bfill()
     return s.to_numpy(dtype=float)
+
+
+def _option_package_notional(qty: float, spot_close: float) -> float:
+    """Consistent 1x underlying notional per short-vol option package (1 CE + 1 PE),
+    matching NSE SPAN single-underlying margining for both straddles and strangles.
+    """
+    return float(abs(qty) * spot_close)
 
 
 def supertrend_signal(df: pd.DataFrame, period=10, mult=3.0, long_short=True) -> pd.Series:
@@ -233,6 +241,7 @@ def short_straddle_expiry_day(idx, opt, slip_mult=1.0, sizing: str = "one_lot",
             strikes = _strikes(opt_i, d, d)
             if len(strikes) > 0:
                 spot = float(idx.at[d, "open"])
+                s_close = float(idx.at[d, "close"])
                 atm = strikes[np.abs(strikes - spot).argmin()]
                 ce, pe = _row(opt_i, d, d, atm, "CE"), _row(opt_i, d, d, atm, "PE")
                 if ce is not None and pe is not None and ce["open"] > 0 and pe["open"] > 0:
@@ -250,8 +259,8 @@ def short_straddle_expiry_day(idx, opt, slip_mult=1.0, sizing: str = "one_lot",
                     s = sum_costs(legs)
                     gross[d] += g
                     cost[d] += s["total"]
-                    notional[d] = qty * spot
-                    margin[d] = qty * spot * m_pct
+                    notional[d] = _option_package_notional(qty, spot)
+                    margin[d] = notional[d] * m_pct
                     rows.append([name, d, d, "SHORT", entry, exit_, qty, g, s["fees"], s["slippage"],
                                  s["total"], g - s["total"], f"ATM {int(atm)}"])
         idle = max(eq - margin[d], 0.0)
@@ -315,8 +324,9 @@ def weekly_short_strangle(idx, opt, otm_pct=None, slip_mult=1.0, sizing: str = "
         for pos in active:
             exp = pos["exp"]
             qty = pos["qty"]
-            notional[d] += qty * s_d
-            margin[d] += qty * s_d * _opt_margin_pct(d, exp)
+            pkg_notional = _option_package_notional(qty, s_d)
+            notional[d] += pkg_notional
+            margin[d] += pkg_notional * _opt_margin_pct(d, exp)
 
             if d == exp:
                 curr_mark = max(s_d - pos["kc"], 0.0) + max(pos["kp"] - s_d, 0.0)
@@ -358,15 +368,24 @@ def buy_and_hold(idx, capital=C.CAPITAL) -> StrategyResult:
 
 
 def buy_and_hold_tri(idx: pd.DataFrame, tri_path: str = C.NIFTY_TRI_PATH,
-                     capital: float = C.CAPITAL) -> StrategyResult:
+                     capital: float = C.CAPITAL, strict: bool = False) -> StrategyResult:
     if tri_path is None:
         tri = idx["close"].astype(float)
         note = "synthetic close fallback"
     else:
-        tri = (pd.read_csv(tri_path, parse_dates=["date"])
-                 .sort_values("date").set_index("date")["close"].astype(float)
-                 .reindex(idx.index).ffill().bfill())
-        note = "Nifty 50 TRI, dividends reinvested"
+        p = Path(tri_path)
+        if not p.exists():
+            if strict:
+                raise FileNotFoundError(
+                    f"Required Nifty 50 TRI file not found: {p}. Run `python fetch_external.py` first."
+                )
+            tri = idx["close"].astype(float)
+            note = "index close fallback (TRI CSV missing)"
+        else:
+            tri = (pd.read_csv(p, parse_dates=["date"])
+                     .sort_values("date").set_index("date")["close"].astype(float)
+                     .reindex(idx.index).ffill().bfill())
+            note = "Nifty 50 TRI, dividends reinvested"
     units = capital / float(tri.iloc[0])
     eq = tri * units
     g = eq.diff().fillna(0.0)
@@ -380,6 +399,7 @@ def buy_and_hold_tri(idx: pd.DataFrame, tri_path: str = C.NIFTY_TRI_PATH,
 def leverage_matched_futures(idx: pd.DataFrame, fut: pd.DataFrame,
                              ref_result: StrategyResult, tbill_daily: pd.Series = None,
                              slip_mult: float = 1.0) -> StrategyResult:
+    """Leverage-matched long Nifty futures benchmark for directional futures strategies."""
     rf_s = load_tbill_daily(idx.index) if tbill_daily is None else tbill_daily
     ref_eq = compound_equity(ref_result.daily_net, ref_result.daily_margin,
                              rf_s, C.CAPITAL, ref_result.fully_invested)
@@ -388,6 +408,50 @@ def leverage_matched_futures(idx: pd.DataFrame, fut: pd.DataFrame,
     return run_futures_position(f"Lev-matched fut ({ref_result.name})", sig, idx, fut,
                                 slip_mult=slip_mult, sizing="constant",
                                 notional_mult=avg_lev, tbill_daily=rf_s)
+
+
+def volatility_matched_tri(idx: pd.DataFrame, ref_result: StrategyResult,
+                           tri_result: StrategyResult = None,
+                           tri_path: str = C.NIFTY_TRI_PATH,
+                           tbill_daily: pd.Series = None,
+                           capital: float = C.CAPITAL) -> StrategyResult:
+    """Volatility-matched Nifty 50 TRI + 91-day T-bill benchmark for option strategies.
+    Allocates constant weight w = vol(ref_result) / vol(Nifty TRI) to Nifty 50 TRI and
+    (1 - w) to 91-day T-bills (daily rebalanced), avoiding the notional-leverage distortion
+    of matching directional futures to short-option notional.
+    """
+    rf_s = (load_tbill_daily(idx.index) if tbill_daily is None
+            else tbill_daily.reindex(idx.index).ffill().bfill())
+    if tri_result is None:
+        tri_result = buy_and_hold_tri(idx, tri_path=tri_path, capital=capital)
+
+    ref_eq = compound_equity(ref_result.daily_net, ref_result.daily_margin,
+                             rf_s, capital, ref_result.fully_invested)
+    ref_r = daily_returns_from_equity(ref_eq, capital)
+
+    tri_eq = compound_equity(tri_result.daily_net, tri_result.daily_margin,
+                             rf_s, capital, True)
+    tri_r = daily_returns_from_equity(tri_eq, capital)
+
+    ref_vol = float(ref_r.std(ddof=1))
+    tri_vol = float(tri_r.std(ddof=1))
+    w = (ref_vol / tri_vol) if (tri_vol > 0 and np.isfinite(ref_vol)) else 0.0
+
+    bm_r = w * tri_r + (1.0 - w) * rf_s
+    bm_eq = capital * (1.0 + bm_r).cumprod()
+    g = bm_eq.diff()
+    g.iloc[0] = bm_eq.iloc[0] - capital
+    zero_cost = pd.Series(0.0, index=idx.index)
+
+    label = f"Vol-matched TRI ({ref_result.name})"
+    tr = _trade_df([[label, idx.index[0], idx.index[-1], "LONG",
+                     float(capital), float(bm_eq.iloc[-1]), w, float(g.sum()),
+                     0.0, 0.0, 0.0, float(g.sum()),
+                     f"vol-matched Nifty TRI weight={w:.2f}x + T-bill"]])
+    return StrategyResult(label, tr, g, zero_cost,
+                          daily_margin=bm_eq.copy(),
+                          daily_notional=bm_eq * w,
+                          fully_invested=True)
 
 
 def random_entry(idx, fut, ref_trades: pd.DataFrame, n_sims=C.N_RANDOM_SIMS, seed=0,

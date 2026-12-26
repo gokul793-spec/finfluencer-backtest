@@ -8,3 +8,7 @@ data/synthetic/
 # Local NSE data and temp archives
 data/
 *.zip
+
+# Track external benchmark series only
+!data/processed/nifty50_tri.csv
+!data/processed/tbill_91d.csv
