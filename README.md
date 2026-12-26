@@ -77,3 +77,14 @@ src/download.py     NSE downloader    src/synthetic.py   fake data for testing
 build_data.py       raw -> clean      run_all.py         run everything
 tests/              pytest suite      report/            write the final report here
 ```
+
+## External Data Sources
+
+Two external benchmark series are committed directly under `data/processed/` (whitelisted in `.gitignore`) and fetched via `fetch_external.py`:
+
+- **Nifty 50 Total Return Index (`data/processed/nifty50_tri.csv`)**: Daily Nifty 50 TRI (dividends reinvested), sourced from **Nifty Indices** (1 January 2019 – 24 December 2026; 1,980 daily observations aligned to the 1,969 NSE trading days).
+- **Indian 91-Day Treasury Bill Yield (`data/processed/tbill_91d.csv`)**: Monthly Indian 3-month / 91-day Treasury bill yields (`INDIR3TIB01STM`, tracking RBI 91-day T-bill rates), sourced from **FRED** (December 2018 – November 2026, forward-filled to daily trading dates; 5.22% compounded CAGR over 2019–2026).
+
+### Verification (No Fallback in Real Runs)
+- Real runs (`python run_all.py --data data/processed`) enforce `strict=True` on both files and log exact row counts, date spans, and mean T-bill yield at startup; the flat `6.50%` risk-free fallback is only permitted during `--synthetic` smoke tests.
+- Raw and processed NSE F&O bhavcopies and Nifty 50 index archives (1 January 2019 – 24 December 2026; 1,969 trading days, 5,907 futures rows, 4,140,747 option rows) remain excluded via `.gitignore` and can be reproduced with `download.py` and `build_data.py`.
